@@ -18,7 +18,7 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 ACCESS_TOKEN_COOKIE = "nocap_access_token"
 REFRESH_TOKEN_COOKIE = "nocap_refresh_token"
 OAUTH_STATE_COOKIE = "nocap_oauth_state"
-ACCESS_TOKEN_MAX_AGE = 15 * 60
+ACCESS_TOKEN_MAX_AGE = 24 * 60 * 60
 REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60
 OAUTH_STATE_MAX_AGE = 60 * 10
 OTP_EXPIRY = 300  # 5 minutes

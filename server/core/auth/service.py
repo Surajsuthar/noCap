@@ -203,7 +203,6 @@ class AuthService:
                 detail="Account is blocked.",
             )
 
-
         _otp = otp()
         await otp_manager.store_otp(user.id, _otp)
 

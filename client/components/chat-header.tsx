@@ -1,12 +1,5 @@
-import {
-  Captions,
-  Clock3,
-  Flag,
-  Globe2,
-  ShieldCheck,
-} from "lucide-react";
-import { ReactNode } from "react";
-
+import { Captions, Clock3, Flag, Globe2, ShieldCheck } from "lucide-react";
+import type { ReactNode } from "react";
 
 export const ChatHeader = () => {
   return (
@@ -17,7 +10,9 @@ export const ChatHeader = () => {
         </div>
         <div>
           <p className="font-semibold text-sm leading-none">NoCap Live</p>
-          <p className="mt-0.5 text-[10px] text-white/45">Stranger room · guarded discovery</p>
+          <p className="mt-0.5 text-[10px] text-white/45">
+            Stranger room · guarded discovery
+          </p>
         </div>
       </div>
 
@@ -39,9 +34,19 @@ export const ChatHeader = () => {
   );
 };
 
-function StatusPill({ icon, label, accent }: { icon: ReactNode; label: string; accent?: boolean }) {
+function StatusPill({
+  icon,
+  label,
+  accent,
+}: {
+  icon: ReactNode;
+  label: string;
+  accent?: boolean;
+}) {
   return (
-    <div className={`flex h-7 items-center gap-1.5 border px-2.5 font-mono text-[10px] uppercase tracking-wide ${accent ? "border-primary/40 bg-primary/10 text-primary" : "border-white/10 bg-white/5 text-white/60"}`}>
+    <div
+      className={`flex h-7 items-center gap-1.5 border px-2.5 font-mono text-[10px] uppercase tracking-wide ${accent ? "border-primary/40 bg-primary/10 text-primary" : "border-white/10 bg-white/5 text-white/60"}`}
+    >
       {icon}
       <span>{label}</span>
     </div>

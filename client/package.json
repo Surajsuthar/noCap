@@ -6,8 +6,13 @@
 		"dev": "next dev",
 		"build": "next build",
 		"start": "next start",
-		"lint": "biome lint",
-		"format": "biome format"
+		"lint": "biome lint .",
+		"lint:fix": "biome lint --write .",
+		"format": "biome format .",
+		"format:check": "biome format .",
+		"format:fix": "biome format --write .",
+		"typecheck": "tsc --noEmit",
+		"clean": "rimraf .next out"
 	},
 	"dependencies": {
 		"@hookform/resolvers": "^5.2.2",

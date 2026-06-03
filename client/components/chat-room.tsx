@@ -1,6 +1,5 @@
 "use client";
 
-import { ChatHeader } from "@/components/chat-header";
 import {
   Flag,
   Globe2,
@@ -16,11 +15,22 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChatHeader } from "@/components/chat-header";
+import { api } from "@/lib/api";
 
-const prompts = ["no spoilers", "late night build", "street food", "old internet"];
+const prompts = [
+  "no spoilers",
+  "late night build",
+  "street food",
+  "old internet",
+];
 const MEDIA_STORAGE_KEY = "nocap.chat.media.v1";
+
+const peerConnectionConfig: RTCConfiguration = {
+  iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+};
 
 type MediaPreferences = {
   audioDeviceId: string;
@@ -35,6 +45,32 @@ type DeviceOption = {
   label: string;
 };
 
+type ConnectionStatus =
+  | "offline"
+  | "connecting"
+  | "waiting"
+  | "matched"
+  | "disconnected"
+  | "error";
+
+type SignalPayload =
+  | { kind: "offer"; description: RTCSessionDescriptionInit }
+  | { kind: "answer"; description: RTCSessionDescriptionInit }
+  | { kind: "candidate"; candidate: RTCIceCandidateInit };
+
+type ServerMessage =
+  | { type: "waiting"; clientId: string }
+  | {
+      type: "matched";
+      clientId: string;
+      peerId: string;
+      roomId: string;
+      polite: boolean;
+    }
+  | { type: "peer-left" }
+  | { type: "signal"; from: string; payload: SignalPayload }
+  | { type: "error"; message: string };
+
 const defaultPreferences: MediaPreferences = {
   audioDeviceId: "",
   videoDeviceId: "",
@@ -45,7 +81,13 @@ const defaultPreferences: MediaPreferences = {
 
 export function ChatRoom() {
   const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const websocketRef = useRef<WebSocket | null>(null);
+  const makingOfferRef = useRef(false);
+
   const [preferences, setPreferences] =
     useState<MediaPreferences>(defaultPreferences);
   const [audioInputs, setAudioInputs] = useState<DeviceOption[]>([]);
@@ -53,13 +95,234 @@ export function ChatRoom() {
   const [mediaStatus, setMediaStatus] = useState<"idle" | "ready" | "blocked">(
     "idle",
   );
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>("offline");
+  const [roomId, setRoomId] = useState<string>("");
+  const [peerId, setPeerId] = useState<string>("");
+
+  const sendSignal = useCallback((payload: SignalPayload) => {
+    const socket = websocketRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    socket.send(JSON.stringify({ type: "signal", payload }));
+  }, []);
+
+  const clearRemoteStream = useCallback(() => {
+    remoteStreamRef.current = null;
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = null;
+    }
+  }, []);
+
+  const closePeerConnection = useCallback(() => {
+    peerConnectionRef.current?.close();
+    peerConnectionRef.current = null;
+    makingOfferRef.current = false;
+    clearRemoteStream();
+    setRoomId("");
+    setPeerId("");
+  }, [clearRemoteStream]);
+
+  const syncPeerSenders = useCallback((stream: MediaStream | null) => {
+    const peerConnection = peerConnectionRef.current;
+    if (!peerConnection) {
+      return;
+    }
+
+    for (const kind of ["audio", "video"] as const) {
+      const track = stream
+        ?.getTracks()
+        .find((candidate) => candidate.kind === kind);
+      const sender = peerConnection
+        .getSenders()
+        .find((candidate) => candidate.track?.kind === kind);
+
+      if (sender) {
+        void sender.replaceTrack(track ?? null);
+      } else if (track && stream) {
+        peerConnection.addTrack(track, stream);
+      }
+    }
+  }, []);
+
+  const createPeerConnection = useCallback(
+    async (shouldCreateOffer: boolean) => {
+      closePeerConnection();
+
+      const peerConnection = new RTCPeerConnection(peerConnectionConfig);
+      peerConnectionRef.current = peerConnection;
+
+      const localStream = streamRef.current;
+      if (localStream) {
+        for (const track of localStream.getTracks()) {
+          peerConnection.addTrack(track, localStream);
+        }
+      }
+
+      peerConnection.ontrack = (event) => {
+        const [stream] = event.streams;
+        if (!stream) {
+          return;
+        }
+
+        remoteStreamRef.current = stream;
+        if (remoteVideoRef.current) {
+          remoteVideoRef.current.srcObject = stream;
+        }
+      };
+
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+          sendSignal({
+            kind: "candidate",
+            candidate: event.candidate.toJSON(),
+          });
+        }
+      };
+
+      peerConnection.onconnectionstatechange = () => {
+        if (
+          peerConnection.connectionState === "failed" ||
+          peerConnection.connectionState === "closed"
+        ) {
+          clearRemoteStream();
+        }
+      };
+
+      if (shouldCreateOffer) {
+        makingOfferRef.current = true;
+        try {
+          const offer = await peerConnection.createOffer();
+          await peerConnection.setLocalDescription(offer);
+          if (peerConnection.localDescription) {
+            sendSignal({
+              kind: "offer",
+              description: peerConnection.localDescription.toJSON(),
+            });
+          }
+        } finally {
+          makingOfferRef.current = false;
+        }
+      }
+    },
+    [clearRemoteStream, closePeerConnection, sendSignal],
+  );
+
+  const handleSignal = useCallback(
+    async (payload: SignalPayload) => {
+      const peerConnection = peerConnectionRef.current;
+      if (!peerConnection) {
+        return;
+      }
+
+      if (payload.kind === "candidate") {
+        await peerConnection.addIceCandidate(payload.candidate);
+        return;
+      }
+
+      const offerCollision =
+        payload.kind === "offer" &&
+        (makingOfferRef.current || peerConnection.signalingState !== "stable");
+
+      if (offerCollision) {
+        await Promise.all([
+          peerConnection.setLocalDescription({ type: "rollback" }),
+          peerConnection.setRemoteDescription(payload.description),
+        ]);
+      } else {
+        await peerConnection.setRemoteDescription(payload.description);
+      }
+
+      if (payload.kind === "offer") {
+        const answer = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answer);
+        if (peerConnection.localDescription) {
+          sendSignal({
+            kind: "answer",
+            description: peerConnection.localDescription.toJSON(),
+          });
+        }
+      }
+    },
+    [sendSignal],
+  );
+
+  const handleServerMessage = useCallback(
+    async (message: ServerMessage) => {
+      if (message.type === "waiting") {
+        closePeerConnection();
+        setConnectionStatus("waiting");
+        return;
+      }
+
+      if (message.type === "matched") {
+        setConnectionStatus("matched");
+        setRoomId(message.roomId);
+        setPeerId(message.peerId);
+        await createPeerConnection(!message.polite);
+        return;
+      }
+
+      if (message.type === "peer-left") {
+        closePeerConnection();
+        setConnectionStatus("waiting");
+        return;
+      }
+
+      if (message.type === "signal") {
+        await handleSignal(message.payload);
+        return;
+      }
+
+      setConnectionStatus("error");
+    },
+    [closePeerConnection, createPeerConnection, handleSignal],
+  );
+
+  const connectSignaling = useCallback(() => {
+    if (websocketRef.current?.readyState === WebSocket.OPEN) {
+      return;
+    }
+
+    setConnectionStatus("connecting");
+    const socket = api.ws.connectSignaling();
+    websocketRef.current = socket;
+
+    socket.onopen = () => {
+      setConnectionStatus("waiting");
+    };
+
+    socket.onmessage = (event) => {
+      const message = parseServerMessage(event.data);
+      if (!message) {
+        return;
+      }
+
+      void handleServerMessage(message).catch((error) => {
+        console.error("WebRTC signaling error:", error);
+        setConnectionStatus("error");
+      });
+    };
+
+    socket.onclose = () => {
+      closePeerConnection();
+      setConnectionStatus("disconnected");
+    };
+
+    socket.onerror = () => {
+      setConnectionStatus("error");
+    };
+  }, [closePeerConnection, handleServerMessage]);
 
   const stopLocalStream = useCallback(() => {
     for (const track of streamRef.current?.getTracks() ?? []) {
       track.stop();
     }
     streamRef.current = null;
-  }, []);
+    syncPeerSenders(null);
+  }, [syncPeerSenders]);
 
   const savePreferences = useCallback((next: MediaPreferences) => {
     setPreferences(next);
@@ -123,6 +386,7 @@ export function ChatRoom() {
           localVideoRef.current.srcObject = stream;
         }
 
+        syncPeerSenders(stream);
         setMediaStatus("ready");
         await refreshDevices();
       } catch (error) {
@@ -133,23 +397,44 @@ export function ChatRoom() {
         }
       }
     },
-    [refreshDevices, stopLocalStream],
+    [refreshDevices, stopLocalStream, syncPeerSenders],
   );
 
   useEffect(() => {
+    let active = true;
     const storedPreferences = readStoredPreferences();
     setPreferences(storedPreferences);
-    void startLocalMedia(storedPreferences);
+
+    void startLocalMedia(storedPreferences).finally(() => {
+      if (active) {
+        connectSignaling();
+      }
+    });
 
     return () => {
+      active = false;
+      websocketRef.current?.close();
+      closePeerConnection();
       stopLocalStream();
     };
-  }, [startLocalMedia, stopLocalStream]);
+  }, [closePeerConnection, connectSignaling, startLocalMedia, stopLocalStream]);
 
   const updatePreferences = (patch: Partial<MediaPreferences>) => {
     const next = { ...preferences, ...patch };
     savePreferences(next);
     void startLocalMedia(next);
+  };
+
+  const requestNextMatch = () => {
+    closePeerConnection();
+    setConnectionStatus("waiting");
+    websocketRef.current?.send(JSON.stringify({ type: "next" }));
+  };
+
+  const endCall = () => {
+    websocketRef.current?.close();
+    closePeerConnection();
+    setConnectionStatus("disconnected");
   };
 
   return (
@@ -159,53 +444,87 @@ export function ChatRoom() {
       <section className="relative z-10 flex h-full w-full flex-col">
         <ChatHeader />
         <div className="relative flex min-h-0 flex-1">
-          <StrangerFeed />
+          <StrangerFeed
+            connectionStatus={connectionStatus}
+            remoteMuted={!preferences.volOn}
+            roomId={roomId}
+            videoRef={remoteVideoRef}
+          />
           <div className="w-px shrink-0 bg-white/8" />
           <LocalFeed
             audioInputs={audioInputs}
             mediaStatus={mediaStatus}
             onChangePreferences={updatePreferences}
+            onEndCall={endCall}
             preferences={preferences}
             videoInputs={videoInputs}
             videoRef={localVideoRef}
           />
         </div>
-        <ChatFooter />
+        <ChatFooter
+          connectionStatus={connectionStatus}
+          onNextMatch={requestNextMatch}
+          peerId={peerId}
+        />
       </section>
     </main>
   );
 }
 
-function StrangerFeed() {
+function StrangerFeed({
+  connectionStatus,
+  remoteMuted,
+  roomId,
+  videoRef,
+}: {
+  connectionStatus: ConnectionStatus;
+  remoteMuted: boolean;
+  roomId: string;
+  videoRef: RefObject<HTMLVideoElement | null>;
+}) {
+  const isMatched = connectionStatus === "matched";
+
   return (
     <div className="relative min-w-0 flex-1 overflow-hidden bg-[#111110]">
       <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(244,76,32,0.12),transparent_40%),linear-gradient(315deg,rgba(99,190,135,0.09),transparent_40%)]" />
       <div className="pointer-events-none absolute inset-4 border border-white/6" />
 
-      <div className="flex h-full flex-col items-center justify-center gap-4">
-        <div className="relative">
-          <div className="grid size-20 place-items-center rounded-full border border-white/10 bg-white/5">
-            <ScanFace className="text-white/25" size={36} />
+      <video
+        ref={videoRef}
+        autoPlay
+        className="absolute inset-0 h-full w-full object-cover"
+        muted={remoteMuted}
+        playsInline
+      />
+
+      {!isMatched && (
+        <div className="relative z-10 flex h-full flex-col items-center justify-center gap-4">
+          <div className="relative">
+            <div className="grid size-20 place-items-center rounded-full border border-white/10 bg-white/5">
+              <ScanFace className="text-white/25" size={36} />
+            </div>
+            <div
+              className="absolute inset-0 animate-ping rounded-full border border-primary/30"
+              style={{ animationDuration: "2s" }}
+            />
           </div>
-          <div
-            className="absolute inset-0 animate-ping rounded-full border border-primary/30"
-            style={{ animationDuration: "2s" }}
-          />
+          <p className="font-mono text-xs uppercase tracking-widest text-white/30">
+            {statusLabel(connectionStatus)}
+          </p>
         </div>
-        <p className="font-mono text-xs uppercase tracking-widest text-white/30">
-          Waiting for match...
-        </p>
-      </div>
+      )}
 
       <div className="absolute top-4 left-4 flex items-center gap-2 border border-primary/35 bg-black/50 px-3 py-1.5 backdrop-blur-sm">
         <span className="size-1.5 animate-pulse bg-primary" />
         <span className="font-mono text-[10px] uppercase tracking-wider">
-          4.8k km away
+          {isMatched ? "Peer connected" : "Finding match"}
         </span>
       </div>
 
       <div className="absolute bottom-4 left-4 border border-white/10 bg-black/40 px-2.5 py-1 backdrop-blur-sm">
-        <p className="font-mono text-[10px] uppercase text-white/50">Stranger</p>
+        <p className="font-mono text-[10px] uppercase text-white/50">
+          {roomId ? `Room ${roomId.slice(0, 8)}` : "Stranger"}
+        </p>
       </div>
     </div>
   );
@@ -215,6 +534,7 @@ function LocalFeed({
   audioInputs,
   mediaStatus,
   onChangePreferences,
+  onEndCall,
   preferences,
   videoInputs,
   videoRef,
@@ -222,6 +542,7 @@ function LocalFeed({
   audioInputs: DeviceOption[];
   mediaStatus: "idle" | "ready" | "blocked";
   onChangePreferences: (patch: Partial<MediaPreferences>) => void;
+  onEndCall: () => void;
   preferences: MediaPreferences;
   videoInputs: DeviceOption[];
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -240,7 +561,10 @@ function LocalFeed({
             playsInline
           />
         ) : (
-          <LocalFeedPlaceholder camOn={preferences.camOn} status={mediaStatus} />
+          <LocalFeedPlaceholder
+            camOn={preferences.camOn}
+            status={mediaStatus}
+          />
         )}
 
         <div className="absolute top-3 left-3 border border-white/10 bg-black/40 px-2.5 py-1 backdrop-blur-sm">
@@ -273,9 +597,12 @@ function LocalFeed({
       <CallControls
         camOn={preferences.camOn}
         micOn={preferences.micOn}
+        onEndCall={onEndCall}
         onToggleCam={() => onChangePreferences({ camOn: !preferences.camOn })}
         onToggleMic={() => onChangePreferences({ micOn: !preferences.micOn })}
-        onToggleVolume={() => onChangePreferences({ volOn: !preferences.volOn })}
+        onToggleVolume={() =>
+          onChangePreferences({ volOn: !preferences.volOn })
+        }
         volOn={preferences.volOn}
       />
     </div>
@@ -382,6 +709,7 @@ function DeviceSelect({
 function CallControls({
   camOn,
   micOn,
+  onEndCall,
   onToggleCam,
   onToggleMic,
   onToggleVolume,
@@ -389,6 +717,7 @@ function CallControls({
 }: {
   camOn: boolean;
   micOn: boolean;
+  onEndCall: () => void;
   onToggleCam: () => void;
   onToggleMic: () => void;
   onToggleVolume: () => void;
@@ -418,7 +747,11 @@ function CallControls({
           on={volOn}
           onClick={onToggleVolume}
         />
-        <button className="grid size-10 place-items-center border border-red-600 bg-red-600 text-white transition hover:brightness-110 active:scale-95">
+        <button
+          className="grid size-10 place-items-center border border-red-600 bg-red-600 text-white transition hover:brightness-110 active:scale-95"
+          onClick={onEndCall}
+          type="button"
+        >
           <PhoneOff size={16} />
           <span className="sr-only">End call</span>
         </button>
@@ -442,11 +775,13 @@ function ToggleButton({
 }) {
   return (
     <button
-      className={`grid size-10 place-items-center border transition active:scale-95 ${on
-        ? "border-white/15 bg-white/8 text-white hover:border-primary/50 hover:text-primary"
-        : "border-white/8 bg-white/4 text-white/35 hover:border-white/20 hover:text-white/60"
-        }`}
+      className={`grid size-10 place-items-center border transition active:scale-95 ${
+        on
+          ? "border-white/15 bg-white/8 text-white hover:border-primary/50 hover:text-primary"
+          : "border-white/8 bg-white/4 text-white/35 hover:border-white/20 hover:text-white/60"
+      }`}
       onClick={onClick}
+      type="button"
     >
       {on ? iconOn : iconOff}
       <span className="sr-only">{label}</span>
@@ -454,7 +789,15 @@ function ToggleButton({
   );
 }
 
-function ChatFooter() {
+function ChatFooter({
+  connectionStatus,
+  onNextMatch,
+  peerId,
+}: {
+  connectionStatus: ConnectionStatus;
+  onNextMatch: () => void;
+  peerId: string;
+}) {
   return (
     <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-white/8 bg-black/30 px-4 py-2.5 backdrop-blur-sm">
       <div className="flex min-w-0 items-center gap-3">
@@ -477,15 +820,30 @@ function ChatFooter() {
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        <button className="flex items-center gap-1.5 border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase text-white/60 transition hover:border-white/20">
+        <div className="hidden border border-white/10 bg-white/4 px-2.5 py-1 font-mono text-[10px] uppercase text-white/45 lg:block">
+          {peerId
+            ? `Peer ${peerId.slice(0, 8)}`
+            : statusLabel(connectionStatus)}
+        </div>
+        <button
+          className="flex items-center gap-1.5 border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase text-white/60 transition hover:border-white/20"
+          type="button"
+        >
           <ShieldCheck size={13} />
           Safety Log
         </button>
-        <button className="flex items-center gap-1.5 border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase text-white/60 transition hover:border-white/20">
+        <button
+          className="flex items-center gap-1.5 border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase text-white/60 transition hover:border-white/20"
+          type="button"
+        >
           <Flag size={13} />
           Report
         </button>
-        <button className="flex items-center gap-2 border border-primary bg-primary px-4 py-1.5 font-semibold text-xs text-white transition hover:bg-primary/85 active:scale-95">
+        <button
+          className="flex items-center gap-2 border border-primary bg-primary px-4 py-1.5 font-semibold text-xs text-white transition hover:bg-primary/85 active:scale-95"
+          onClick={onNextMatch}
+          type="button"
+        >
           <Shuffle size={13} />
           Next Match
         </button>
@@ -500,6 +858,38 @@ function ChatFooter() {
 
 function deviceConstraint(deviceId: string): boolean | MediaTrackConstraints {
   return deviceId ? { deviceId: { ideal: deviceId } } : true;
+}
+
+function parseServerMessage(data: unknown): ServerMessage | null {
+  if (typeof data !== "string") {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(data) as ServerMessage;
+    return typeof parsed.type === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function statusLabel(status: ConnectionStatus): string {
+  if (status === "connecting") {
+    return "Connecting...";
+  }
+  if (status === "waiting") {
+    return "Waiting for match...";
+  }
+  if (status === "matched") {
+    return "Connected";
+  }
+  if (status === "error") {
+    return "Signal error";
+  }
+  if (status === "disconnected") {
+    return "Disconnected";
+  }
+  return "Offline";
 }
 
 function readStoredPreferences(): MediaPreferences {

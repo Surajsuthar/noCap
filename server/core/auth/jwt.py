@@ -6,7 +6,7 @@ from jose import JWTError, jwt
 from config import config
 
 ALGORITHM = "HS256"
-ACCESS_EXPIRE_MINUTES = 15
+ACCESS_EXPIRE_HOURS = 24
 REFRESH_EXPIRE_DAYS = 7
 MAGIC_LINK_EXPIRE_MINUTES = 15
 OAUTH_STATE_EXPIRE_MINUTES = 10
@@ -20,7 +20,7 @@ class JWTManager:
         return self._create_token(
             subject=subject,
             token_type="access",
-            expires_delta=timedelta(minutes=ACCESS_EXPIRE_MINUTES),
+            expires_delta=timedelta(hours=ACCESS_EXPIRE_HOURS),
             extra_claims=extra_claims,
         )
 

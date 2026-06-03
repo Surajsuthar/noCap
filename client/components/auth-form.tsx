@@ -26,12 +26,12 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import {
+  getGoogleOAuthUrl,
   useLoginMutation,
   useRegisterMutation,
   useResendMagicLinkMutation,
   useVerifyOtpMutation,
 } from "@/hooks/use-auth";
-import { authApi } from "@/lib/auth-api";
 import { loginSchema, registerSchema } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "./ui/input-otp";
@@ -269,7 +269,7 @@ export function LoginForm({
   }
 
   function continueWithGoogle() {
-    window.location.href = authApi.googleOAuthUrl();
+    window.location.href = getGoogleOAuthUrl();
   }
 
   return (
@@ -444,7 +444,7 @@ export function RegisterForm({
   }
 
   function continueWithGoogle() {
-    window.location.href = authApi.googleOAuthUrl();
+    window.location.href = getGoogleOAuthUrl();
   }
 
   return (

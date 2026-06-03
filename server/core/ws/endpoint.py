@@ -1,21 +1,11 @@
-
-import json
-
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter
 
 from dependencies import CurrentUser
 
 router = APIRouter()
 
-@router.websocket("/ws")
-async def websocket_endpoint(
-    user: CurrentUser,
-    ws: WebSocket
+router.websocket("/ws")
+async def webscoket_maanger(
+    user: CurrentUser
 ):
-    try:
-        await ws.accept()
-        while True:
-            data = json.loads(ws.receive_text())
-
-    except WebSocketDisconnect:
-        pass
+    pass
