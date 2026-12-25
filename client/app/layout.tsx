@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Oxanium, Source_Code_Pro } from "next/font/google";
 import "./globals.css";
 import { Analytics } from "@vercel/analytics/next";
-import QueryClientProviderWrapper from "@/components/providers/QueryClientProvider";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -18,11 +17,11 @@ const fontMono = Source_Code_Pro({
 
 export const metadata: Metadata = {
 	title: {
-		default: "NoCap — Random Video Calls",
+		default: "NoCap — Random Chat, Voice, and Video",
 		template: "%s — NoCap",
 	},
 	description:
-		"NoCap is a live random video call platform. Meet real strangers from around the world — no scripts, no filters, just authentic face-to-face conversations.",
+		"Meet someone new through random one-to-one text chat, anonymous voice calls, or video calls.",
 	keywords: [
 		"nocap",
 		"random video call",
@@ -34,17 +33,17 @@ export const metadata: Metadata = {
 		"random chat",
 	],
 	openGraph: {
-		title: "NoCap — Random Video Calls",
+		title: "NoCap — Random Chat, Voice, and Video",
 		description:
-			"Meet real strangers from around the world via live video calls. No scripts, no filters — just real conversations.",
+			"Meet someone new through random one-to-one text chat, anonymous voice calls, or video calls.",
 		type: "website",
 		siteName: "NoCap",
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "NoCap — Random Video Calls",
+		title: "NoCap — Random Chat, Voice, and Video",
 		description:
-			"Meet real strangers from around the world via live video calls. No scripts, no filters — just real conversations.",
+			"Meet someone new through random one-to-one text chat, anonymous voice calls, or video calls.",
 	},
 	robots: {
 		index: true,
@@ -65,12 +64,10 @@ export default function RootLayout({
 		>
 			<body className="min-h-full flex flex-col">
 				<TooltipProvider>
-					<QueryClientProviderWrapper>
-						<ThemeProvider>
-							<Analytics />
-							{children}
-						</ThemeProvider>
-					</QueryClientProviderWrapper>
+					<ThemeProvider>
+						<Analytics />
+						{children}
+					</ThemeProvider>
 				</TooltipProvider>
 			</body>
 		</html>

@@ -34,7 +34,6 @@
     "turbo": "^2.6.1"
   },
   "workspaces": [
-    "client",
-    "server"
+    "client"
   ]
 }

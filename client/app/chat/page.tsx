@@ -1,5 +1,5 @@
-import { ChatRoom } from "@/components/chat-room";
+import { GuestChat } from "@/components/guest-chat";
 
 export default function Page() {
-	return <ChatRoom />;
+	return <GuestChat />;
 }

@@ -1,13 +1,10 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalPassThroughEnv": ["REDIS_URL", "CHAT_REDIS_PREFIX", "CHAT_MAX_STREAMS"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
       "outputs": [".next/**", "!.next/cache/**", "dist/**", "build/**"]
-    },
-    "server#build": {
-      "dependsOn": ["^build"],
-      "outputs": []
     },
     "clean": {
       "cache": false
